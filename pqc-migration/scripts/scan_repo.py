@@ -40,10 +40,10 @@ SKILL_VERSION = "1.0.0"
 _VALID_GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/@^~:-]+$")
 SEV_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2, "INFO": 3}
 
-MANIFESTS = ["package.json", "requirements*.txt", "pyproject.toml", "Pipfile",
+MANIFESTS = ["package.json", "requirements*.txt", "requirements*.in", "pyproject.toml", "Pipfile",
              "setup.py", "setup.cfg",
-             "go.mod", "pom.xml", "build.gradle*", "Cargo.toml", "Gemfile",
-             "composer.json", "*.csproj", "Directory.Packages.props",
+             "go.mod", "pom.xml", "build.gradle*", "libs.versions.toml", "Cargo.toml", "Gemfile",
+             "composer.json", "*.csproj", "Directory.Packages.props", "packages.config",
              "Podfile", "Package.swift"]
 DOCKER_FILES = ["Dockerfile*", "*.dockerfile", "Containerfile*", "docker-compose*.yml", "docker-compose*.yaml"]
 
@@ -58,7 +58,8 @@ RULES = [
      "TLS group/curve config. Make sure X25519MLKEM768 is listed first (needs TLS 1.3 + OpenSSL 3.5+/BoringSSL/Go 1.24+).", None),
     ("tls-protocols", "key-exchange", "HIGH",
      r"(ssl_protocols[^;\n]*|(min_?version|MinVersion|tls_minimum_protocol_version|minProtocolVersion|ssl-min-ver)[^\n]*TLS[^\n]*|MaxVersion\s*[:=]\s*[^\n]*(?:VersionTLS1[012]\b|TLSv?1[._][012]\b|Tls1[012]\b|TLS1_[012]\b)|ssl_min_version[^\n]*|nginx\.ingress\.kubernetes\.io/ssl-protocols[^\n]*|"
-     r"protocols\s+tls1\.[012]\b|TLSv1\.[012]\b|TLSv1_[012]\b|TLSv1\.2\b|TLS1_(?:[12]_)?VERSION\b|\bSslProtocols\.Tls1[012]?\b|\brustls::version::TLS1[012]\b|\bConnectionSpec\.COMPATIBLE_TLS\b)",
+     r"protocols\s+tls1\.[012]\b|TLSv1\.[012]\b|TLSv1_[012]\b|TLSv1\.2\b|TLS1_(?:[12]_)?VERSION\b|\bSslProtocols\.Tls1[012]?\b|\brustls::version::TLS1[012]\b|\bConnectionSpec\.COMPATIBLE_TLS\b|"
+     r"\b(?:SSL_)?OP_NO_TLSv1_3\b|\bno-tlsv13\b|\bProtocol::Tlsv1[012]\b)",
      "TLS version config without TLS 1.3. Hybrid PQ key exchange only works on TLS 1.3: enable it.", None),
 
     ("tls-policy", "key-exchange", "LOW",
@@ -125,7 +126,7 @@ RULES = [
 
     # ---- Mobile certificate pinning (2027 P-256 CA distrust review) ----
     ("tls-pinning", "key-exchange", "INFO",
-     r"(?:\b(?:TrustKit|sslPinning|CertificatePinner)\b|react-native-ssl-pinning|<pin-set\b)",
+     r"(?:\b(?:TrustKit|sslPinning|CertificatePinner)\b|react-native-ssl-pinning|<pin-set\b|<trust-anchors\b|\burlSession\s*\([^)]*didReceive\s+challenge\b)",
      "Certificate/public-key pinning config. Review before Feb/Mar 2027 P-256 CA distrust so CA rotation does not break mobile clients.", None),
 
     # ---- Outbound backups / uploads (lead for manual review) ----
@@ -141,6 +142,7 @@ RULES = [
 
 PQ_LINE = re.compile(r"ML-?KEM|MLKEM|Kyber|\bHQC\b", re.IGNORECASE)
 TLS13_LINE = re.compile(r"TLSv?1[._]3|TLS13|\b1\.3\b|tls1\.3", re.IGNORECASE)
+_TLS13_DISABLE_RX = re.compile(r"\b(?:(?:SSL_)?OP_NO_TLSv1_3|no-tlsv13)\b", re.IGNORECASE)
 TLS_LABEL_MAP_LINE = re.compile(r"""\btls\.VersionTLS1[012]\s*:\s*["']TLSv?1""")
 _GO_STRUCT_TAG_LINE = re.compile(r"\bstring\s+`[^`]*(?:flag|cfg|json|yaml):")
 _GO_TLS_PARSER_CALL = re.compile(r"\b(?:ciphers\.TLSVersion|WithTLSMinVersion)\s*\(")
@@ -150,6 +152,8 @@ _GO_CURVE_DYNAMIC_APPEND = re.compile(
     r"\bCurvePreferences\s*=\s*append\s*\(\s*[^,]+,\s*(?!tls\.)[A-Za-z_][A-Za-z0-9_]*\s*\)"
 )
 _GO_CURVE_LEN_CHECK = re.compile(r"\blen\s*\([^)]*\bCurvePreferences\s*\)")
+_GO_ALGO_DISPLAY_MAP = re.compile(r'^\s*"(?:X25519|ssh-rsa)"\s*:\s*(?:"|\{)')
+_GO_CLI_USAGE_FLAG = re.compile(r"^\s*-[A-Za-z][A-Za-z0-9_-]*(?:=\S+)?\s{2,}")
 _RUST_WIRE_CODE_LINE = re.compile(r"=>\s*0x[0-9a-fA-F]+\s*,?")
 _QUOTED_ERROR_JWT = re.compile(
     r"""["'][^"']*\b(?:failed to parse|cannot load|invalid pkcs|private key as|\bCA\b)[^"']*["']""",
@@ -173,7 +177,7 @@ _RULE_KEYWORDS = {
     "tls-protocols": ("ssl_protocols", "min_version", "minversion", "tls_minimum_protocol_version",
                       "minprotocolversion", "ssl-min-ver", "maxversion", "ssl_min_version",
                       "protocols", "tlsv1", "tls1_", "sslprotocols", "rustls::version",
-                      "connectionspec"),
+                      "connectionspec", "op_no_tlsv1_3", "no-tlsv13", "protocol::tlsv1"),
     "tls-policy": ("ssl_policy", "security_policy", "elbsecuritypolicy", "sslpolicy",
                    "minimum_protocol_version", "minimumprotocolversion", "minimum_tls_version",
                    "min_tls_version", "tlsminversion", "ssl-default-bind-options", "ssl-ciphers"),
@@ -207,7 +211,8 @@ _RULE_KEYWORDS = {
                     "x509", "jsonwebtoken", "node-forge", "ring", "p256", "p384", "k256",
                     "elliptic", "tweetnacl", "ed25519-dalek", "trustkit", "react-native-keychain",
                     "expo-secure-store"),
-    "tls-pinning": ("trustkit", "sslpinning", "react-native-ssl-pinning", "certificatepinner", "<pin-set"),
+    "tls-pinning": ("trustkit", "sslpinning", "react-native-ssl-pinning", "certificatepinner", "<pin-set",
+                    "<trust-anchors", "didreceive"),
     "backup-upload": ("pg_dump", "mysqldump", "mongodump", "azcopy", "aws", "az", "gsutil",
                       "rclone", "restic", "borg", "upload_file", "put_object",
                       "blobserviceclient", "minio", "@azure/storage-blob", "@google-cloud/storage"),
@@ -355,7 +360,8 @@ def classify_path(rel: str) -> str:
         return "vendored"
     if (any(seg in ("test", "tests", "__tests__", "__mocks__", "__snapshots__", "cypress",
                     "spec", "fixtures", "__fixtures__", "e2e", "testdata",
-                    "benches", "bogo", "test-ca", "rustls-test", "rustls-provider-test") for seg in parts[:-1])
+                    "benches", "bogo", "test-ca", "rustls-test", "rustls-provider-test", ".sniffler") for seg in parts[:-1])
+            or base == "test-map.json"
             or "make/config/pebble/" in p
             or "contrib/local-environment/" in p
             or base.endswith(("_test.go", "_test.py", "_test.rs", ".test.js", ".test.jsx", ".test.ts", ".test.tsx",
@@ -367,7 +373,7 @@ def classify_path(rel: str) -> str:
     if (any(seg in ("doc", "docs", "rfcs", "examples", "migrations", "website", "manual") for seg in parts[:-1])
             or base.startswith(("changelog", "readme", "license", "contributing"))
             or base.endswith(DOC_EXTS)
-            or base.endswith((".svg", ".d.ts"))):
+            or base.endswith((".svg", ".d.ts", ".schema.json"))):
         return "docs"
     if (base.startswith(("dockerfile", "containerfile", "docker-compose", "caddyfile", "haproxy"))
             or any(seg in (".github", ".gitlab", "helm", "k8s", "kubernetes", "terraform", "deploy", "infra", "nginx", "envoy") for seg in parts[:-1])
@@ -649,6 +655,11 @@ def scan(root, excludes, pqcignore_rules=None, pqcignore_hits=None, long_line_sk
                         or _GO_CURVE_LEN_CHECK.search(line_code)
                     ):
                         continue
+                    if fn.endswith(".go") and cur_rid in ("kex-ecdh", "rsa-sign") and (
+                        _GO_ALGO_DISPLAY_MAP.match(line_code)
+                        or (cur_rid == "kex-ecdh" and _GO_CLI_USAGE_FLAG.match(line_code))
+                    ):
+                        continue
                     if cur_rid in PQ_SUPPRESS:
                         if line_is_pq is None:
                             line_is_pq = bool(PQ_LINE.search(line_code))
@@ -668,6 +679,12 @@ def scan(root, excludes, pqcignore_rules=None, pqcignore_hits=None, long_line_sk
                             else:
                                 continue
                     if cur_rid == "tls-protocols":
+                        if fn.endswith((".yaml", ".yml")):
+                            if not rx.search(line_code):
+                                continue
+                            if (":" not in line_code and "=" not in line_code
+                                    and not re.search(r"TLSv?1[._][012]\b|ssl_protocols|protocols\s+tls1", line_code, re.I)):
+                                continue
                         if TLS_LABEL_MAP_LINE.search(line_code):
                             continue
                         if fn.endswith(".go") and (
@@ -677,7 +694,7 @@ def scan(root, excludes, pqcignore_rules=None, pqcignore_hits=None, long_line_sk
                         ):
                             continue
                         if line_has_tls13 is None:
-                            line_has_tls13 = bool(TLS13_LINE.search(line_code))
+                            line_has_tls13 = bool(TLS13_LINE.search(line_code)) and not _TLS13_DISABLE_RX.search(line_code)
                         if line_has_tls13:
                             continue
                         if fn.endswith(".go") and _GO_MIN_TLS12.search(line_code):
@@ -959,9 +976,10 @@ def render_sarif(findings):
 
 
 def finding_fingerprint(finding):
-    """Stable SHA-256 fingerprint for baseline matching using redacted snippet."""
+    """Stable SHA-256 fingerprint for baseline matching using redacted snippet and hit count."""
     snippet = " ".join(str(finding.get("snippet", "")).split())
-    payload = f"{finding.get('rule', '')}\0{finding.get('file', '')}\0{snippet}"
+    count = finding.get("count", 1)
+    payload = f"{finding.get('rule', '')}\0{finding.get('file', '')}\0{count}\0{snippet}"
     return hashlib.sha256(payload.encode("utf-8", errors="replace")).hexdigest()
 
 
@@ -1012,6 +1030,17 @@ def git_changed_files(root, base_ref):
         ref = validate_git_ref(base_ref)
     except ValueError as exc:
         return None, str(exc)
+    top_cmd = ["git", "-C", root, "rev-parse", "--show-toplevel"]
+    try:
+        top_proc = subprocess.run(top_cmd, capture_output=True, timeout=30)  # allowlist: resolves git repo root with shell=False
+    except subprocess.TimeoutExpired:  # allowlist: handles git rev-parse timeout
+        return None, "git rev-parse timed out"
+    except FileNotFoundError:
+        return None, "git CLI not found"
+    if top_proc.returncode != 0:
+        err = top_proc.stderr.decode("utf-8", errors="replace").strip()
+        return None, f"git rev-parse failed (exit {top_proc.returncode}): {err or 'unknown error'}"
+    toplevel_real = os.path.realpath(top_proc.stdout.decode("utf-8", errors="replace").strip())
     cmd = ["git", "-C", root, "diff", "--name-only", "-z", f"{ref}...HEAD", "--"]
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=30)  # allowlist: runs local git diff with shell=False and validated ref
@@ -1030,13 +1059,13 @@ def git_changed_files(root, base_ref):
         rel = entry.decode("utf-8", errors="replace").replace("\\", "/")
         if rel.startswith("/") or ".." in rel.split("/"):
             continue
-        full = os.path.realpath(os.path.join(root, rel))
+        full = os.path.realpath(os.path.join(toplevel_real, rel))
         try:
             if os.path.commonpath([root_real, full]) != root_real:
                 continue
         except ValueError:
             continue
-        changed.add(rel)
+        changed.add(os.path.relpath(full, root_real).replace("\\", "/"))
     return changed, None
 
 
